@@ -13,14 +13,7 @@ class PatchEmbed(nn.Module):
         x=x.flatten(2)#flatten takes start dim, end dim as inputs X:(B,embed_dim,N)
         x=x.transpose(1,2)#X:(B,N,embed_dim)
         return x
-
-'''if __name__ == "__main__":
-    patch_embed = PatchEmbed(img_size=14, patch_size=2, in_chans=3, embed_dim=17)
-    x = torch.randn(2, 3, 14, 14)
-    out = patch_embed(x)
-    assert out.shape == (2, 49, 17), f"Expected (2, 49, 17), got {out.shape}"
-    print("Brick 1 (PatchEmbed) passed:", out.shape)'''
-
+        
 class time_embedder(nn.Module):
     def __init__(self,hidden_size:int,freq_embed_size:int=256):
         super().__init__()
@@ -69,23 +62,6 @@ class lable_embedder(nn.Module):
         embeddings=self.embedding_table(labels)
         return embeddings
 
-'''if __name__ == "__main__":
-    B, D = 5, 17
-    t_embedder = time_embedder(hidden_size=D, freq_embed_size=16)
-    y_embedder = lable_embedder(num_class=10, hidden_size=D, dropout_prob=0.1)
-
-    t = torch.randint(0, 1000, (B,))
-    y = torch.randint(0, 10, (B,))
-
-    t_emb = t_embedder(t)
-    # Force-drop index 0 and 2 to verify they map to null class 10
-    y_emb = y_embedder(y, train=False, force_drop_ids=torch.tensor([1, 0, 1, 0, 0]))
-
-    assert t_emb.shape == (B, D), f"Expected {(B, D)}, got {t_emb.shape}"
-    assert y_emb.shape == (B, D), f"Expected {(B, D)}, got {y_emb.shape}"
-    assert torch.allclose(y_emb[0], y_embedder.embedding_table.weight[10]), "Null class mapping failed!"
-    print("Brick 2 (TimestepEmbedder + LabelEmbedder) passed:", t_emb.shape, y_emb.shape)'''
-
 class ditblock(nn.Module):
     def __init__(self,hidden_size:int=384,num_head:int=6,mlp_ratio:float=4.0):
         super().__init__()
@@ -113,38 +89,6 @@ class ditblock(nn.Module):
         x=x+mlp_out*gate_mlp
         return x
 
-'''if __name__=="__main__":
-    torch.manual_seed(42)
-    B, N, D = 3, 17, 384#Prime batch & token counts to catch silent axis swaps
-    block = ditblock(hidden_size=D, num_head=6, mlp_ratio=4.0)
-
-    x = torch.randn(B, N, D, requires_grad=True)
-    c = torch.randn(B, D)
-
-    # 1. Shape & Identity Initialization Check (adaLN-Zero)
-    out = block(x, c)
-    assert out.shape == (B, N, D), f"Expected {(B, N, D)}, got {out.shape}"
-    assert torch.allclose(out, x, atol=1e-6), "adaLN-Zero failed: block is not an identity map at init!"
-
-    # 2. Gradient Flow Check (gates are 0, so dL/d(gate) = branch_out != 0)
-    loss = out.pow(2).mean()
-    loss.backward()
-    mod_linear = block.adaLN_modulation[-1]
-    assert mod_linear.weight.grad is not None and mod_linear.weight.grad.abs().sum() > 0, (
-        "Dead graph: gradients did not reach adaLN_modulation!"
-    )
-    assert x.grad is not None, "Gradients did not flow back to input tokens x!"
-
-    # 3. Active Conditioning Check (non-zero modulation must alter tokens)
-    with torch.no_grad():
-        mod_linear.bias.fill_(0.1)
-        out_perturbed = block(x.detach(), c)
-    assert not torch.allclose(out_perturbed, x.detach(), atol=1e-4), (
-        "Block ignored conditioning c even after non-zero modulation!"
-    )
-
-    print(f"Brick 3 (ditBlock) passed: {out.shape} | identity_init=True | grads_flowing=True")
-'''
 class Final_Layer(nn.Module):
     def __init__(self,hidden_size:int,patch_size:int=2,out_channels:int=3):
         super().__init__()
@@ -164,55 +108,6 @@ class Final_Layer(nn.Module):
         x=self.norm_final(x)*(1+scale)+shift
         out=self.linear(x)
         return out
-
-'''if __name__ == "__main__":
-    torch.manual_seed(42)
-
-    B, N, D = 3, 17, 384
-    patch_size, out_channels = 2, 3
-    expected_out_dim = patch_size * patch_size * out_channels  # 12
-
-    final_layer = Final_Layer(
-        hidden_size=D,
-        patch_size=patch_size,
-        out_channels=out_channels,
-    )
-
-    x = torch.randn(B, N, D, requires_grad=True)
-    c = torch.randn(B, D)
-
-    # 1. Shape & Zero-Initialization Check
-    out = final_layer(x, c)
-    assert out.shape == (B, N, expected_out_dim), (
-        f"Expected {(B, N, expected_out_dim)}, got {out.shape}"
-    )
-    assert torch.all(out == 0), (
-        "Zero-init failed: FinalLayer output is not all zeros at init!"
-    )
-
-    # 2. Gradient Flow Check (MSE against a non-zero target, matching real DDPM/OT-FM loss)
-    target = torch.randn_like(out)
-    loss = (out - target).pow(2).mean()
-    loss.backward()
-    assert (
-        final_layer.linear.weight.grad is not None
-        and final_layer.linear.weight.grad.abs().sum() > 0
-    ), "Dead graph: gradients did not reach final_layer.linear!"
-
-    # 3. Active Conditioning Check (once weights are non-zero, c must alter output)
-    with torch.no_grad():
-        final_layer.linear.weight.fill_(0.05)
-        final_layer.adaLN_modulation[-1].weight.fill_(0.1)
-        out_c1 = final_layer(x.detach(), c)
-        out_c2 = final_layer(x.detach(), c + 1.0)
-    assert not torch.allclose(out_c1, out_c2, atol=1e-4), (
-        "FinalLayer ignored conditioning c!"
-    )
-
-    print(
-        f"Brick 4 (FinalLayer) passed: {out.shape} | zero_init=True | grads_flowing=True"
-    )
-'''
 
 #helper functions for dit class
 
@@ -267,56 +162,3 @@ class dit(nn.Module):
             x=block(x,c)
         x=self.final_layer(x,c)
         return self.unpatchify(x)
-
-'''if __name__ == "__main__":
-    torch.manual_seed(42)
-    model = dit()  # DiT-S/2 defaults: img_size=32, patch_size=2, hidden_size=384, depth=12, num_heads=6
-
-    B = 3
-    x = torch.randn(B, 3, 32, 32)
-    t_discrete = torch.randint(0, 1000, (B,))  # DDPM timestep format
-    t_continuous = torch.rand(B)               # OT Flow Matching time format t in [0, 1]
-    y = torch.randint(0, 10, (B,))
-
-    # 1. End-to-End Shape & Zero-Initialization Check
-    out = model(x, t_discrete, y)
-    assert out.shape == (B, 3, 32, 32), f"Expected {(B, 3, 32, 32)}, got {out.shape}"
-    assert torch.all(out == 0), "Zero-init failed: Full DiT output is not exact zeros at init!"
-
-    # 2. Parameter Count & Frozen Buffer Check (~32.48M trainable params for DiT-S/2)
-    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    assert 32_000_000 < trainable_params < 33_000_000, f"Unexpected param count: {trainable_params:,}"
-    assert not model.pos_embed.requires_grad, "pos_embed should be a frozen buffer, not trainable!"
-
-    # 3. Three-Step adaLN-Zero Wake-Up & Gradient Flow Check
-    # Step 0 wakes up final_layer.linear; Step 1 wakes up x_embedder & adaLN_modulation;
-    # Step 2 sends gradients through adaLN_modulation into t_embedder & y_embedder.
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
-    target = torch.randn_like(out)
-
-    for step in range(3):
-        optimizer.zero_grad()
-        pred = out if step == 0 else model(x, t_discrete, y)
-        loss = (pred - target).pow(2).mean()
-        loss.backward()
-        if step < 2:
-            optimizer.step()
-
-    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.x_embedder.parameters()), \
-        "Dead graph: gradients did not reach x_embedder!"
-    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.t_embedder.parameters()), \
-        "Dead graph: gradients did not reach t_embedder!"
-    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.y_embedder.parameters()), \
-        "Dead graph: gradients did not reach y_embedder!"
-
-    # 4. Eval Mode, Continuous Time (OT-FM), & CFG Null-Class (index 10) Check
-    model.eval()
-    with torch.no_grad():
-        y_null = torch.full((B,), 10, dtype=torch.long)
-        out_cfg = model(x, t_continuous, y_null)
-        assert out_cfg.shape == (B, 3, 32, 32), f"CFG forward shape mismatch: {out_cfg.shape}"
-
-    print(
-        f"Full DiT-S/2 passed: {out.shape} | params={trainable_params:,} "
-        f"| zero_init=True | end_to_end_grads=True | cfg_eval=True"
-    )'''
